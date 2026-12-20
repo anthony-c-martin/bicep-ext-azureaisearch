@@ -1,0 +1,13 @@
+{
+  "bicep": {
+    "version": ">=0.50.0, <0.51.0"
+  },
+  "experimentalFeaturesEnabled": {
+    "localDeploy": true,
+    "ociEnabled": true
+  },
+  "extensions": {
+    "github": "br:ghcr.io/anthony-c-martin/bicep-ext-github:0.1.0"
+  },
+  "implicitExtensions": []
+}

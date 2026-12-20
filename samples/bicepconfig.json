@@ -1,0 +1,13 @@
+{
+  "bicep": {
+    "version": "0.50.24"
+  },
+  "experimentalFeaturesEnabled": {
+    "localDeploy": true,
+    "ociEnabled": true
+  },
+  "extensions": {
+    "azureaisearch": "br:ghcr.io/anthony-c-martin/bicep-ext-azureaisearch:0.1.0"
+  },
+  "implicitExtensions": []
+}

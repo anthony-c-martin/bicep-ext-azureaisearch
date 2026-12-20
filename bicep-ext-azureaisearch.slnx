@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/Bicep.Extension.AzureAISearch.Tests/Bicep.Extension.AzureAISearch.Tests.csproj" />
+  <Project Path="src/Bicep.Extension.AzureAISearch/Bicep.Extension.AzureAISearch.csproj" />
+</Solution>
