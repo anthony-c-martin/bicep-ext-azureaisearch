@@ -8,9 +8,8 @@ using Bicep.Local.Extension.Host.Handlers;
 namespace Bicep.Extension.AzureAISearch.Handlers;
 
 /// <summary>
-/// Shared implementation for resources that are declared in full and stored with a single PUT,
-/// which is true of every Azure AI Search definition: the declaration is authoritative, and any
-/// setting it omits is reset to the service default.
+/// Search creates definitions with POST and replaces existing definitions with conditional PUT.
+/// Omitted settings can revert to service defaults.
 /// </summary>
 /// <typeparam name="TProperties">The Bicep resource model.</typeparam>
 /// <typeparam name="TIdentifiers">The Bicep identifiers model.</typeparam>
@@ -66,13 +65,11 @@ public abstract class SearchResourceHandler<TProperties, TIdentifiers, TModel>(S
     {
     }
 
-    protected virtual bool NeedsExistingDefinition => false;
-
     protected override Task<ResourceResponse> Preview(ResourceRequest request, CancellationToken cancellationToken)
         => Handle(() =>
         {
             SearchClientFactory.Validate(request.Config);
-            BuildModel(request.Properties);
+            SearchJson.ToSdk<TModel>(BuildDefinition(request.Properties));
             Redact(request.Properties);
 
             return Task.FromResult(GetResponse(request));
@@ -82,14 +79,23 @@ public abstract class SearchResourceHandler<TProperties, TIdentifiers, TModel>(S
         => Handle(async () =>
         {
             var properties = request.Properties;
-            var (node, model) = BuildModel(properties);
+            var node = BuildDefinition(properties);
 
-            if (NeedsExistingDefinition && await TryGetAsync(request.Config, properties.Name, cancellationToken) is { } existing)
+            if (await TryGetAsync(request.Config, properties.Name, cancellationToken) is { } existing)
             {
-                ValidateUpdate(SearchJson.FromSdk(existing), node);
+                var current = SearchJson.FromSdk(existing);
+                ReadProperties(current, properties.Name);
+                ValidateUpdate(current, node);
+                var etag = current[SearchJson.ODataETag]?.GetValue<string>();
+                if (string.IsNullOrWhiteSpace(etag) || etag == "*")
+                {
+                    throw new SearchExtensionException("MissingETag", $"Cannot safely update {ResourceKind} '{properties.Name}' without a specific ETag.");
+                }
+
+                node[SearchJson.ODataETag] = etag;
             }
 
-            var result = await PutAsync(request.Config, model, cancellationToken);
+            var result = await PutAsync(request.Config, SearchJson.ToSdk<TModel>(node), cancellationToken);
 
             // Echo the declaration, taking only the service-assigned ETag from the result.
             properties.ETag = SearchJson.FromSdk(result)[SearchJson.ODataETag]?.GetValue<string>();
@@ -105,18 +111,21 @@ public abstract class SearchResourceHandler<TProperties, TIdentifiers, TModel>(S
             var existing = await TryGetAsync(request.Config, name, cancellationToken)
                 ?? throw new SearchExtensionException("ResourceNotFound", $"The {ResourceKind} '{name}' was not found.", "name");
 
-            var node = SearchJson.FromSdk(existing);
-            var etag = node[SearchJson.ODataETag]?.GetValue<string>();
-            node.Remove(SearchJson.ODataETag);
-            SearchJson.RemoveNulls(node);
-            FromRest(node);
-
-            var properties = SearchJson.FromNode<TProperties>(node, ResourceKind, name);
-            properties.ETag = etag;
-            Redact(properties);
-
-            return GetResponse(request, properties);
+            return GetResponse(request, ReadProperties(SearchJson.FromSdk(existing), name));
         });
+
+    private TProperties ReadProperties(JsonObject current, string name)
+    {
+        var node = current.DeepClone().AsObject();
+        node.Remove(SearchJson.ODataETag);
+        node.Remove("@odata.context");
+        SearchJson.RemoveNulls(node);
+        FromRest(node);
+        var properties = SearchJson.FromNode<TProperties>(node, ResourceKind, name);
+        properties.ETag = current[SearchJson.ODataETag]?.GetValue<string>();
+        Redact(properties);
+        return properties;
+    }
 
     protected override Task<ResourceResponse> Delete(ReferenceRequest request, CancellationToken cancellationToken)
         => Handle(async () =>
@@ -133,8 +142,7 @@ public abstract class SearchResourceHandler<TProperties, TIdentifiers, TModel>(S
             return GetResponse(request, null);
         });
 
-    /// <summary>Builds the REST JSON and SDK model for a declaration, validating it on the way.</summary>
-    internal (JsonObject Node, TModel Model) BuildModel(TProperties properties)
+    internal JsonObject BuildDefinition(TProperties properties)
     {
         if (string.IsNullOrWhiteSpace(properties.Name))
         {
@@ -147,7 +155,7 @@ public abstract class SearchResourceHandler<TProperties, TIdentifiers, TModel>(S
         node.Remove("eTag");
         ToRest(node);
 
-        return (node, SearchJson.ToSdk<TModel>(node));
+        return node;
     }
 
     private async Task<TModel?> TryGetAsync(Configuration configuration, string name, CancellationToken cancellationToken)
@@ -177,54 +185,40 @@ public abstract class SearchResourceHandler<TProperties, TIdentifiers, TModel>(S
         {
             throw new ResourceErrorException(exception.Code, exception.Message, exception.Target);
         }
+        catch (Azure.Identity.AuthenticationFailedException)
+        {
+            throw new ResourceErrorException("AuthenticationFailed", "Unable to acquire a Search token. Check your Azure login and credential configuration.");
+        }
+        catch (AggregateException exception) when (exception.Flatten().InnerExceptions.All(e => e is RequestFailedException or HttpRequestException or TimeoutException))
+        {
+            throw new ResourceErrorException("ServiceUnavailable", "Search retries exhausted. Check the endpoint and network access.");
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TimeoutException)
+        {
+            throw new ResourceErrorException("ServiceUnavailable", "Cannot reach Search. Check the endpoint and network access.");
+        }
+        catch (Exception exception) when (exception is JsonException or FormatException or ArgumentException)
+        {
+            throw new ResourceErrorException("InvalidDefinition", "Check the resource properties, formats and field names.");
+        }
         catch (InvalidOperationException exception)
         {
             throw new ResourceErrorException("InvalidConfiguration", exception.Message);
         }
-        catch (ResourceErrorException)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            throw new ResourceErrorException(
-                "UnhandledException",
-                exception.Message,
-                details:
-                [
-                    new ErrorDetail
-                    {
-                        Code = exception.GetType().Name,
-                        Message = exception.ToString(),
-                    }
-                ]);
-        }
     }
 
-    /// <summary>
-    /// The search service reports errors as '{ "error": { "code", "message" } }', usually with an
-    /// empty code, so prefer its message over the SDK's verbose formatting.
-    /// </summary>
+    // Service messages can echo submitted values. Only expose status and diagnostic codes.
     private static (string Code, string Message) ServiceError(RequestFailedException exception)
     {
-        string? code = exception.ErrorCode;
-        string? message = null;
-
-        try
+        var detail = string.IsNullOrWhiteSpace(exception.ErrorCode) ? $"HTTP {exception.Status}" : $"HTTP {exception.Status}, {exception.ErrorCode}";
+        return exception.Status switch
         {
-            if (exception.GetRawResponse()?.Content is { } content
-                && JsonNode.Parse(content.ToString())?["error"] is JsonObject error)
-            {
-                code = string.IsNullOrEmpty(code) ? error["code"]?.GetValue<string>() : code;
-                message = error["message"]?.GetValue<string>();
-            }
-        }
-        catch (JsonException)
-        {
-        }
-
-        return (
-            string.IsNullOrEmpty(code) ? $"SearchApiError{exception.Status}" : code,
-            string.IsNullOrEmpty(message) ? exception.Message : $"{message} (HTTP {exception.Status})");
+            401 => ("AuthenticationFailed", "Check the Search credential and token audience (HTTP 401)."),
+            403 => ("AuthorizationFailed", "Check Search Service Contributor access, admin key permissions and network rules (HTTP 403)."),
+            409 or 412 => ("ConcurrentModification", $"Search reported a conflict. Review the current definition before retrying (HTTP {exception.Status})."),
+            0 or 408 or 429 or >= 500 => ("ServiceUnavailable", $"Search is unavailable or throttled. Check connectivity and retry (status {exception.Status})."),
+            400 or 422 => ("InvalidDefinition", $"Search rejected the definition. Check the resource settings ({detail})."),
+            _ => ($"SearchApiError{exception.Status}", $"Search request failed ({detail})."),
+        };
     }
 }

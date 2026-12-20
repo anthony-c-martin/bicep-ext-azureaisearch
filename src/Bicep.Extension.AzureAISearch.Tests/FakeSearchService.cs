@@ -41,7 +41,7 @@ public sealed partial class FakeSearchService : HttpMessageHandler
         var match = ResourcePath().Match(request.RequestUri!.AbsolutePath);
         var collection = match.Groups["collection"].Value;
         var name = Uri.UnescapeDataString(match.Groups["quoted"].Success ? match.Groups["quoted"].Value : match.Groups["plain"].Value);
-        var key = $"{collection}/{name}";
+        var key = request.Method == HttpMethod.Post ? $"{collection}/{body!["name"]}" : $"{collection}/{name}";
 
         Requests.Add((request.Method, key, body));
 
@@ -55,11 +55,23 @@ public sealed partial class FakeSearchService : HttpMessageHandler
             return Error(HttpStatusCode.BadRequest, $"Unexpected path '{request.RequestUri.AbsolutePath}'.");
         }
 
+        if (request.Method == HttpMethod.Post)
+        {
+            return Resources.ContainsKey(key)
+                ? Error(HttpStatusCode.Conflict, "Already exists.")
+                : Json(HttpStatusCode.Created, Read(collection, Put(collection, body!)));
+        }
+
         if (request.Method == HttpMethod.Put)
         {
-            var existed = Resources.ContainsKey(key);
+            if (!Resources.TryGetValue(key, out var current) ||
+                request.Headers.IfMatch.ToString() != current["@odata.etag"]!.GetValue<string>())
+            {
+                return Error(HttpStatusCode.PreconditionFailed, "Definition changed.");
+            }
+
             var stored = Put(collection, body!);
-            return Json(existed ? HttpStatusCode.OK : HttpStatusCode.Created, Read(collection, stored));
+            return Json(HttpStatusCode.OK, Read(collection, stored));
         }
 
         if (!Resources.TryGetValue(key, out var resource))
@@ -99,6 +111,6 @@ public sealed partial class FakeSearchService : HttpMessageHandler
         return copy;
     }
 
-    [GeneratedRegex(@"^/(?<collection>indexes|synonymmaps|datasources|indexers|skillsets|aliases)(?:\('(?<quoted>[^']*)'\)|/(?<plain>[^/]+))$")]
+    [GeneratedRegex(@"^/(?<collection>indexes|synonymmaps|datasources|indexers|skillsets|aliases)(?:\('(?<quoted>[^']*)'\)|/(?<plain>[^/]+))?$")]
     private static partial Regex ResourcePath();
 }

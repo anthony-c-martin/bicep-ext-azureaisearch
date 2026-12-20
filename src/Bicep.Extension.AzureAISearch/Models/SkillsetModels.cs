@@ -191,7 +191,7 @@ public class Skill
     [TypeProperty("WebApi: the URI of the Web API.")]
     public string? Uri { get; set; }
 
-    [TypeProperty("WebApi: headers sent with each request. Don't put secrets here; they are returned when the skillset is read.")]
+    [TypeProperty("WebApi: headers sent with each request. Prefer managed identity for authentication.", ObjectTypePropertyFlags.WriteOnly)]
     public Dictionary<string, string>? HttpHeaders { get; set; }
 
     [TypeProperty("WebApi: the HTTP method, e.g. 'POST'.")]

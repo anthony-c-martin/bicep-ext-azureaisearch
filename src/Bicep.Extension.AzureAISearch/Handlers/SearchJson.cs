@@ -20,6 +20,7 @@ internal static class SearchJson
     public static JsonSerializerOptions Options { get; } = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         Converters = { new JsonStringEnumConverter() },
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
@@ -39,7 +40,7 @@ internal static class SearchJson
         {
             throw new SearchExtensionException(
                 "UnsupportedDefinition",
-                $"The {resourceKind} '{name}' uses a setting this extension doesn't model ({exception.Message}).");
+                $"The {resourceKind} '{name}' uses an unsupported setting at '{exception.Path}'.");
         }
     }
 

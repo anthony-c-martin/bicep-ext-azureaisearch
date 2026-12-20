@@ -33,8 +33,8 @@ public sealed class SearchClientFactory
         var endpoint = Validate(configuration);
 
         return configuration.ApiKey is { } apiKey
-            ? new SearchIndexClient(endpoint, new AzureKeyCredential(apiKey), Options)
-            : new SearchIndexClient(endpoint, TokenCredential(configuration), Options);
+            ? new SearchIndexClient(endpoint, new AzureKeyCredential(apiKey), Options(configuration, endpoint))
+            : new SearchIndexClient(endpoint, TokenCredential(configuration), Options(configuration, endpoint));
     }
 
     public SearchIndexerClient CreateIndexerClient(Configuration configuration)
@@ -42,8 +42,8 @@ public sealed class SearchClientFactory
         var endpoint = Validate(configuration);
 
         return configuration.ApiKey is { } apiKey
-            ? new SearchIndexerClient(endpoint, new AzureKeyCredential(apiKey), Options)
-            : new SearchIndexerClient(endpoint, TokenCredential(configuration), Options);
+            ? new SearchIndexerClient(endpoint, new AzureKeyCredential(apiKey), Options(configuration, endpoint))
+            : new SearchIndexerClient(endpoint, TokenCredential(configuration), Options(configuration, endpoint));
     }
 
     /// <summary>
@@ -52,6 +52,12 @@ public sealed class SearchClientFactory
     /// </summary>
     public static Uri Validate(Configuration configuration)
     {
+        if (configuration.Audience is not null &&
+            (!Uri.TryCreate(configuration.Audience, UriKind.Absolute, out var audience) || audience.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidOperationException("The Search audience must be an absolute HTTPS URL.");
+        }
+
         var credentials = new[]
         {
             configuration.ApiKey is not null,
@@ -90,8 +96,22 @@ public sealed class SearchClientFactory
         };
     }
 
-    private SearchClientOptions Options
-        => transport is null ? new SearchClientOptions() : new SearchClientOptions { Transport = transport };
+    internal SearchClientOptions Options(Configuration configuration, Uri endpoint)
+    {
+        var options = new SearchClientOptions
+        {
+            Audience = configuration.Audience is { } audience ? new SearchAudience(audience) :
+                endpoint.Host.EndsWith(".search.azure.us", StringComparison.OrdinalIgnoreCase) ? SearchAudience.AzureGovernment :
+                endpoint.Host.EndsWith(".search.azure.cn", StringComparison.OrdinalIgnoreCase) ? SearchAudience.AzureChina :
+                SearchAudience.AzurePublicCloud,
+        };
+        if (transport is not null)
+        {
+            options.Transport = transport;
+        }
+
+        return options;
+    }
 
     private TokenCredential TokenCredential(Configuration configuration)
         => configuration.AccessToken is { } accessToken

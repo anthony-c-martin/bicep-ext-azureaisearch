@@ -46,3 +46,14 @@ jobs:
       - name: Publish Locally
         run: |
           bash scripts/publish.sh bicep-ext-azureaisearch
+
+      - name: Lint samples against the local extension
+        env:
+          SEARCH_SERVICE: example-search
+          STORAGE_ACCOUNT_ID: /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example/providers/Microsoft.Storage/storageAccounts/example
+          OPENAI_ENDPOINT: https://example.openai.azure.com
+        run: |
+          jq '.extensions.azureaisearch = "../bicep-ext-azureaisearch"' samples/bicepconfig.json > samples/local.json
+          mv samples/local.json samples/bicepconfig.json
+          bicep lint --pattern './samples/**/*.bicep'
+          bicep lint --pattern './samples/**/*.bicepparam'

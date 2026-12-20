@@ -28,7 +28,9 @@ public sealed class DataSourceHandler(SearchClientFactory clientFactory)
         => await ClientFactory.CreateIndexerClient(configuration).GetDataSourceConnectionAsync(name, cancellationToken);
 
     protected override async Task<SearchIndexerDataSourceConnection> PutAsync(Configuration configuration, SearchIndexerDataSourceConnection model, CancellationToken cancellationToken)
-        => await ClientFactory.CreateIndexerClient(configuration).CreateOrUpdateDataSourceConnectionAsync(model, onlyIfUnchanged: false, cancellationToken);
+        => model.ETag is null
+            ? await ClientFactory.CreateIndexerClient(configuration).CreateDataSourceConnectionAsync(model, cancellationToken)
+            : await ClientFactory.CreateIndexerClient(configuration).CreateOrUpdateDataSourceConnectionAsync(model, onlyIfUnchanged: true, cancellationToken);
 
     protected override async Task DeleteAsync(Configuration configuration, string name, CancellationToken cancellationToken)
         => await ClientFactory.CreateIndexerClient(configuration).DeleteDataSourceConnectionAsync(name, cancellationToken);
@@ -73,9 +75,8 @@ public sealed class DataSourceHandler(SearchClientFactory clientFactory)
             if (string.Equals(identity[SearchJson.ODataType]?.GetValue<string>(), UserAssignedIdentityType, StringComparison.OrdinalIgnoreCase))
             {
                 node["userAssignedIdentity"] = identity["userAssignedIdentity"]?.DeepClone();
+                node.Remove("identity");
             }
-
-            node.Remove("identity");
         }
 
         SearchJson.FromODataType(node["dataChangeDetectionPolicy"] as JsonObject, ChangeDetectionTypes, "change detection policy");

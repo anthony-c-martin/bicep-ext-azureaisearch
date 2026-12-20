@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Bicep.Extension.AzureAISearch.Handlers;
+using Bicep.Local.Extension.Host.Handlers;
 
 namespace Bicep.Extension.AzureAISearch.Tests;
 
@@ -11,13 +12,107 @@ public class ResourceHandlerTests
     private SearchClientFactory Factory => HandlerHarness.ClientFactory(service);
 
     [TestMethod]
+    public async Task AllResources_SupportConditionalCreateRedeployReadAndDelete()
+    {
+        (IResourceHandler Handler, string Definition)[] cases =
+        [
+            (new IndexHandler(Factory), """{"name":"docs","fields":[{"name":"id","key":true,"type":"Edm.String"}]}"""),
+            (new AliasHandler(Factory), """{"name":"live","indexes":["docs"]}"""),
+            (new SynonymMapHandler(Factory), """{"name":"words","synonyms":["a, b"]}"""),
+            (new DataSourceHandler(Factory), """{"name":"blobs","type":"azureblob","connectionString":"ResourceId=/storage;","container":{"name":"docs"}}"""),
+            (new SkillsetHandler(Factory), """{"name":"split","skills":[{"type":"SplitSkill","inputs":[{"name":"text","source":"/document/content"}],"outputs":[{"name":"textItems"}]}]}"""),
+            (new IndexerHandler(Factory), """{"name":"ingest","dataSourceName":"blobs","targetIndexName":"docs"}"""),
+        ];
+        foreach (var (handler, definition) in cases)
+        {
+            var properties = JsonNode.Parse(definition)!;
+            var name = properties["name"]!.GetValue<string>();
+            (await handler.CreateOrUpdateAsync(properties)).ResourceProperties();
+            (await handler.CreateOrUpdateAsync(properties)).ResourceProperties();
+            Assert.AreEqual(name, (await handler.GetAsync(name)).ResourceProperties().GetProperty("name").GetString());
+            Assert.IsNull((await handler.DeleteAsync(name)).ErrorData);
+            Assert.AreEqual("ResourceNotFound", (await handler.GetAsync(name)).ErrorCode());
+        }
+    }
+
+    [TestMethod]
+    public async Task WebApiHeaders_AreSentButNotReturned()
+    {
+        var parameters = new { uri = "https://example.org/api", httpHeaders = new { custom = "test-value" } };
+        await Check(new IndexHandler(Factory), new
+        {
+            name = "docs",
+            fields = new[] { new { name = "id", type = "Edm.String", key = true } },
+            vectorSearch = new { vectorizers = new[] { new { name = "web", kind = "customWebApi", customWebApiParameters = parameters } } },
+        }, "indexes");
+        await Check(new SkillsetHandler(Factory), new
+        {
+            name = "docs",
+            skills = new[] { new { type = "WebApiSkill", parameters.uri, parameters.httpHeaders } },
+        }, "skillsets");
+
+        async Task Check(IResourceHandler handler, object definition, string collection)
+        {
+            Assert.DoesNotContain("test-value", (await handler.PreviewAsync(definition)).ResourceProperties().GetRawText());
+            Assert.DoesNotContain("test-value", (await handler.CreateOrUpdateAsync(definition)).ResourceProperties().GetRawText());
+            Assert.Contains("test-value", service.Sent(HttpMethod.Post, collection).Single().ToJsonString());
+            Assert.DoesNotContain("test-value", (await handler.GetAsync("docs")).ResourceProperties().GetRawText());
+        }
+    }
+
+    [TestMethod]
+    public async Task Read_MapsServiceSkillAndVectorizerDefinitions()
+    {
+        service.Put("skillsets", JsonNode.Parse("""
+            {
+              "name":"chunks",
+              "skills":[{
+                "@odata.type":"#Microsoft.Skills.Text.AzureOpenAIEmbeddingSkill",
+                "context":"/document/pages/*",
+                "resourceUri":"https://example.openai.azure.com",
+                "deploymentId":"production-embeddings",
+                "modelName":"text-embedding-3-small",
+                "dimensions":1536,
+                "inputs":[{"name":"text","source":"/document/pages/*"}],
+                "outputs":[{"name":"embedding","targetName":"vector"}]
+              }]
+            }
+            """)!.AsObject());
+        service.Put("indexes", JsonNode.Parse("""
+            {
+              "name":"docs",
+              "fields":[{"name":"id","type":"Edm.String","key":true}],
+              "vectorSearch":{
+                "algorithms":[{"name":"neighbors","kind":"hnsw","hnswParameters":{"metric":"cosine"}}],
+                "profiles":[{"name":"default","algorithm":"neighbors","vectorizer":"openai"}],
+                "vectorizers":[{"name":"openai","kind":"azureOpenAI","azureOpenAIParameters":{
+                  "resourceUri":"https://example.openai.azure.com",
+                  "deploymentId":"production-embeddings",
+                  "modelName":"text-embedding-3-small"
+                }}]
+              }
+            }
+            """)!.AsObject());
+
+        var skill = (await new SkillsetHandler(Factory).GetAsync("chunks")).ResourceProperties().GetProperty("skills")[0];
+        var vector = (await new IndexHandler(Factory).GetAsync("docs")).ResourceProperties().GetProperty("vectorSearch");
+        Assert.AreEqual("AzureOpenAIEmbeddingSkill", skill.GetProperty("type").GetString());
+        Assert.AreEqual("cosine", vector.GetProperty("algorithms")[0].GetProperty("hnswParameters").GetProperty("metric").GetString());
+        foreach (var settings in new[] { skill, vector.GetProperty("vectorizers")[0].GetProperty("azureOpenAIParameters") })
+        {
+            Assert.AreEqual("production-embeddings", settings.GetProperty("deploymentId").GetString());
+            Assert.AreEqual("text-embedding-3-small", settings.GetProperty("modelName").GetString());
+        }
+    }
+
+    [TestMethod]
     public async Task SynonymMap_JoinsRulesAndSplitsThemOnRead()
     {
         var handler = new SynonymMapHandler(Factory);
 
         await handler.CreateOrUpdateAsync(new { name = "syn", synonyms = new[] { "usa, united states", "uk => united kingdom" } });
 
-        var sent = service.Sent(HttpMethod.Put, "synonymmaps/syn").Single();
+        var sent = service.Sent(HttpMethod.Post, "synonymmaps/syn").Single();
         Assert.AreEqual("solr", sent["format"]!.GetValue<string>());
         Assert.AreEqual("usa, united states\nuk => united kingdom", sent["synonyms"]!.GetValue<string>());
 
@@ -59,7 +154,7 @@ public class ResourceHandlerTests
 
         Assert.IsFalse(response.ResourceProperties().TryGetProperty("connectionString", out _));
 
-        var sent = service.Sent(HttpMethod.Put, "datasources/docs").Single();
+        var sent = service.Sent(HttpMethod.Post, "datasources/docs").Single();
         StringAssert.StartsWith(sent["credentials"]!["connectionString"]!.GetValue<string>(), "ResourceId=");
         Assert.IsNull(sent["connectionString"]);
         Assert.AreEqual("#Microsoft.Azure.Search.DataUserAssignedIdentity", sent["identity"]!["@odata.type"]!.GetValue<string>());
@@ -102,7 +197,7 @@ public class ResourceHandlerTests
             },
         });
 
-        var function = service.Sent(HttpMethod.Put, "indexers/docs-indexer").Single()["fieldMappings"]![0]!["mappingFunction"]!;
+        var function = service.Sent(HttpMethod.Post, "indexers/docs-indexer").Single()["fieldMappings"]![0]!["mappingFunction"]!;
         Assert.IsFalse(function["parameters"]!["useHttpServerUtilityUrlTokenEncode"]!.GetValue<bool>());
         Assert.IsNull(function["useHttpServerUtilityUrlTokenEncode"]);
 
@@ -118,12 +213,13 @@ public class ResourceHandlerTests
 
         foreach (var type in Enum.GetValues<SkillType>())
         {
-            var (_, model) = handler.BuildModel(new Skillset
+            var definition = handler.BuildDefinition(new Skillset
             {
                 Name = "s",
                 Skills = [new Skill { Type = type, Inputs = [new() { Name = "text", Source = "/document/content" }] }],
             });
 
+            var model = SearchJson.ToSdk<Azure.Search.Documents.Indexes.Models.SearchIndexerSkillset>(definition);
             Assert.IsFalse(
                 model.Skills.Single().GetType().Name.StartsWith("Unknown", StringComparison.Ordinal),
                 $"'{type}' was not recognised by the SDK.");
@@ -159,7 +255,7 @@ public class ResourceHandlerTests
         Assert.IsFalse(properties.GetProperty("aiServices").TryGetProperty("key", out _));
         Assert.IsFalse(properties.GetProperty("skills")[0].TryGetProperty("apiKey", out _));
 
-        var sent = service.Sent(HttpMethod.Put, "skillsets/enrich").Single();
+        var sent = service.Sent(HttpMethod.Post, "skillsets/enrich").Single();
         Assert.AreEqual("#Microsoft.Azure.Search.AIServicesByKey", sent["cognitiveServices"]!["@odata.type"]!.GetValue<string>());
         Assert.AreEqual("#Microsoft.Skills.Text.AzureOpenAIEmbeddingSkill", sent["skills"]![0]!["@odata.type"]!.GetValue<string>());
 

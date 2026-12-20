@@ -28,13 +28,13 @@ public sealed class IndexHandler(SearchClientFactory clientFactory)
 
     protected override IndexIdentifiers GetIdentifiers(SearchIndex properties) => new() { Name = properties.Name };
 
-    protected override bool NeedsExistingDefinition => true;
-
     protected override async Task<Sdk.SearchIndex> GetAsync(Configuration configuration, string name, CancellationToken cancellationToken)
         => await ClientFactory.CreateIndexClient(configuration).GetIndexAsync(name, cancellationToken);
 
     protected override async Task<Sdk.SearchIndex> PutAsync(Configuration configuration, Sdk.SearchIndex model, CancellationToken cancellationToken)
-        => await ClientFactory.CreateIndexClient(configuration).CreateOrUpdateIndexAsync(model, allowIndexDowntime: false, onlyIfUnchanged: false, cancellationToken);
+        => model.ETag is null
+            ? await ClientFactory.CreateIndexClient(configuration).CreateIndexAsync(model, cancellationToken)
+            : await ClientFactory.CreateIndexClient(configuration).CreateOrUpdateIndexAsync(model, allowIndexDowntime: false, onlyIfUnchanged: true, cancellationToken);
 
     protected override async Task DeleteAsync(Configuration configuration, string name, CancellationToken cancellationToken)
         => await ClientFactory.CreateIndexClient(configuration).DeleteIndexAsync(name, cancellationToken);
@@ -63,6 +63,20 @@ public sealed class IndexHandler(SearchClientFactory clientFactory)
 
     protected override void FromRest(JsonObject node)
     {
+        foreach (var key in new[] { "scoringProfiles", "analyzers", "normalizers", "tokenizers", "tokenFilters", "charFilters" })
+        {
+            if (node[key] is JsonArray { Count: 0 })
+            {
+                node.Remove(key);
+            }
+        }
+
+        if (node["similarity"] is JsonObject { Count: 1 } similarity &&
+            similarity[SearchJson.ODataType]?.GetValue<string>() == "#Microsoft.Azure.Search.BM25Similarity")
+        {
+            node.Remove("similarity");
+        }
+
         foreach (var suggester in SearchJson.Objects(node["suggesters"]))
         {
             suggester.Remove("searchMode");
@@ -74,6 +88,7 @@ public sealed class IndexHandler(SearchClientFactory clientFactory)
         foreach (var vectorizer in properties.VectorSearch?.Vectorizers ?? [])
         {
             vectorizer.AzureOpenAIParameters?.ApiKey = null;
+            vectorizer.CustomWebApiParameters?.HttpHeaders = null;
         }
     }
 

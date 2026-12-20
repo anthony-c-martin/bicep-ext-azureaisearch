@@ -15,6 +15,14 @@ param openAIEndpoint string
 @description('Name of the Azure OpenAI embedding deployment.')
 param embeddingDeployment string = 'text-embedding-3-small'
 
+@description('Underlying model, independent of the deployment name. Match embeddingDimensions to the deployed model.')
+@allowed([
+  'text-embedding-ada-002'
+  'text-embedding-3-small'
+  'text-embedding-3-large'
+])
+param embeddingModel string = 'text-embedding-3-small'
+
 @description('Dimensions produced by the embedding model.')
 param embeddingDimensions int = 1536
 
@@ -88,7 +96,7 @@ resource index 'Index' = {
         azureOpenAIParameters: {
           resourceUri: openAIEndpoint
           deploymentId: embeddingDeployment
-          modelName: embeddingDeployment
+          modelName: embeddingModel
         }
       }
     ]
@@ -150,7 +158,7 @@ resource skillset 'Skillset' = {
       context: '/document/pages/*'
       resourceUri: openAIEndpoint
       deploymentId: embeddingDeployment
-      modelName: embeddingDeployment
+      modelName: embeddingModel
       dimensions: embeddingDimensions
       inputs: [
         {

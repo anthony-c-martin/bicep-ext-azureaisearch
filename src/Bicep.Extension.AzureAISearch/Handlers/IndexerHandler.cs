@@ -22,7 +22,9 @@ public sealed class IndexerHandler(SearchClientFactory clientFactory)
         => await ClientFactory.CreateIndexerClient(configuration).GetIndexerAsync(name, cancellationToken);
 
     protected override async Task<SearchIndexer> PutAsync(Configuration configuration, SearchIndexer model, CancellationToken cancellationToken)
-        => await ClientFactory.CreateIndexerClient(configuration).CreateOrUpdateIndexerAsync(model, onlyIfUnchanged: false, cancellationToken);
+        => model.ETag is null
+            ? await ClientFactory.CreateIndexerClient(configuration).CreateIndexerAsync(model, cancellationToken)
+            : await ClientFactory.CreateIndexerClient(configuration).CreateOrUpdateIndexerAsync(model, onlyIfUnchanged: true, cancellationToken);
 
     protected override async Task DeleteAsync(Configuration configuration, string name, CancellationToken cancellationToken)
         => await ClientFactory.CreateIndexerClient(configuration).DeleteIndexerAsync(name, cancellationToken);
@@ -62,11 +64,15 @@ public sealed class IndexerHandler(SearchClientFactory clientFactory)
                     if (parameters[parameter] is { } value)
                     {
                         function[parameter] = value.DeepClone();
+                        parameters.Remove(parameter);
                     }
                 }
             }
 
-            function.Remove("parameters");
+            if (function["parameters"] is JsonObject { Count: 0 })
+            {
+                function.Remove("parameters");
+            }
         }
     }
 

@@ -30,7 +30,9 @@ ExecSafe { dotnet publish --configuration Release $root -r linux-arm64 @versionA
 ExecSafe { dotnet publish --configuration Release $root -r win-x64 @versionArg }
 ExecSafe { dotnet publish --configuration Release $root -r win-arm64 @versionArg }
 
-# publish to the registry
+$publishArgs = @()
+if ($Target -notmatch ':' -or $Target -match '^[a-z]:[\\/]') { $publishArgs = @('--force') }
+
 ExecSafe { & $bicepCmd publish-extension `
   --bin-osx-arm64 "$root/src/Bicep.Extension.AzureAISearch/bin/Release/net10.0/osx-arm64/publish/$extName" `
   --bin-linux-x64 "$root/src/Bicep.Extension.AzureAISearch/bin/Release/net10.0/linux-x64/publish/$extName" `
@@ -38,4 +40,4 @@ ExecSafe { & $bicepCmd publish-extension `
   --bin-win-x64 "$root/src/Bicep.Extension.AzureAISearch/bin/Release/net10.0/win-x64/publish/$extName.exe" `
   --bin-win-arm64 "$root/src/Bicep.Extension.AzureAISearch/bin/Release/net10.0/win-arm64/publish/$extName.exe" `
   --target "$target" `
-  --force }
+  @publishArgs }

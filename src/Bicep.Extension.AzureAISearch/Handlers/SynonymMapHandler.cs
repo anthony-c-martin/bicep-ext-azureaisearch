@@ -14,7 +14,9 @@ public sealed class SynonymMapHandler(SearchClientFactory clientFactory)
         => await ClientFactory.CreateIndexClient(configuration).GetSynonymMapAsync(name, cancellationToken);
 
     protected override async Task<Sdk.SynonymMap> PutAsync(Configuration configuration, Sdk.SynonymMap model, CancellationToken cancellationToken)
-        => await ClientFactory.CreateIndexClient(configuration).CreateOrUpdateSynonymMapAsync(model, onlyIfUnchanged: false, cancellationToken);
+        => model.ETag is null
+            ? await ClientFactory.CreateIndexClient(configuration).CreateSynonymMapAsync(model, cancellationToken)
+            : await ClientFactory.CreateIndexClient(configuration).CreateOrUpdateSynonymMapAsync(model, onlyIfUnchanged: true, cancellationToken);
 
     protected override async Task DeleteAsync(Configuration configuration, string name, CancellationToken cancellationToken)
         => await ClientFactory.CreateIndexClient(configuration).DeleteSynonymMapAsync(name, cancellationToken);

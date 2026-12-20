@@ -63,7 +63,7 @@ public class IndexHandlerTests
     {
         var response = await handler.CreateOrUpdateAsync(Hotels());
 
-        var sent = service.Sent(HttpMethod.Put, "indexes/hotels").Single();
+        var sent = service.Sent(HttpMethod.Post, "indexes/hotels").Single();
         Assert.AreEqual("analyzingInfixMatching", sent["suggesters"]![0]!["searchMode"]!.GetValue<string>());
         Assert.AreEqual("city", sent["fields"]![2]!["fields"]![0]!["name"]!.GetValue<string>());
         Assert.AreEqual(1536, sent["fields"]![3]!["dimensions"]!.GetValue<int>());
@@ -82,7 +82,7 @@ public class IndexHandlerTests
         var response = await handler.CreateOrUpdateAsync(Hotels(new { name = "rating", type = "Edm.Int32", filterable = true }));
 
         response.ResourceProperties();
-        Assert.AreEqual(2, service.Sent(HttpMethod.Put, "indexes/hotels").Count());
+        Assert.AreEqual(1, service.Sent(HttpMethod.Put, "indexes/hotels").Count());
     }
 
     [TestMethod]
@@ -101,7 +101,7 @@ public class IndexHandlerTests
         StringAssert.Contains(response.ErrorMessage(), "legacy");
         StringAssert.Contains(response.ErrorMessage(), "title");
         StringAssert.Contains(response.ErrorMessage(), "address/city");
-        Assert.AreEqual(1, service.Sent(HttpMethod.Put, "indexes/hotels").Count());
+        Assert.IsEmpty(service.Sent(HttpMethod.Put, "indexes/hotels"));
     }
 
     [TestMethod]
@@ -145,13 +145,70 @@ public class IndexHandlerTests
     }
 
     [TestMethod]
-    public async Task ServiceErrors_UseTheServiceMessage()
+    [DataRow(401, "AuthenticationFailed")]
+    [DataRow(403, "AuthorizationFailed")]
+    [DataRow(400, "InvalidDefinition")]
+    public async Task ServiceErrors_DoNotEchoRawPayloads(int status, string code)
     {
-        service.Override = _ => FakeSearchService.Error(HttpStatusCode.Forbidden, "Authorization failed.");
+        service.Override = _ => FakeSearchService.Error((HttpStatusCode)status, "sensitive service details");
 
         var response = await handler.CreateOrUpdateAsync(Hotels());
 
-        Assert.AreEqual("SearchApiError403", response.ErrorCode());
-        Assert.AreEqual("Authorization failed. (HTTP 403)", response.ErrorMessage());
+        Assert.AreEqual(code, response.ErrorCode());
+        Assert.DoesNotContain("sensitive", response.ErrorMessage());
+    }
+
+    [TestMethod]
+    public async Task Create_DoesNotReplaceAnIndexCreatedAfterLookup()
+    {
+        service.Override = request =>
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                service.Put("indexes", new JsonObject { ["name"] = "hotels", ["description"] = "other writer" });
+            }
+
+            return null;
+        };
+        Assert.AreEqual("ConcurrentModification", (await handler.CreateOrUpdateAsync(Hotels())).ErrorCode());
+        Assert.AreEqual("other writer", service.Resources["indexes/hotels"]["description"]!.GetValue<string>());
+    }
+
+    [TestMethod]
+    public async Task Update_DoesNotOverwriteConcurrentChanges()
+    {
+        (await handler.CreateOrUpdateAsync(Hotels())).ResourceProperties();
+        service.Override = request =>
+        {
+            if (request.Method == HttpMethod.Put)
+            {
+                service.Resources["indexes/hotels"]["@odata.etag"] = "\"changed\"";
+            }
+
+            return null;
+        };
+
+        var response = await handler.CreateOrUpdateAsync(Hotels());
+        Assert.AreEqual("ConcurrentModification", response.ErrorCode());
+        Assert.AreEqual("\"changed\"", service.Resources["indexes/hotels"]["@odata.etag"]!.GetValue<string>());
+    }
+
+    [TestMethod]
+    public async Task Update_RejectsUnmodelledScoringProfilesBeforeWriting()
+    {
+        var index = service.Put("indexes", JsonNode.Parse("""
+            {
+              "@odata.context": "https://test-search.search.windows.net/$metadata#indexes/$entity",
+              "name": "hotels",
+              "fields": [{"name":"id","type":"Edm.String","key":true,"filterable":true,"searchable":false}],
+              "analyzers": [], "scoringProfiles": [], "tokenFilters": [],
+              "similarity": {"@odata.type":"#Microsoft.Azure.Search.BM25Similarity"}
+            }
+            """)!.AsObject());
+        (await handler.GetAsync("hotels")).ResourceProperties();
+        index["scoringProfiles"] = JsonNode.Parse("""[{"name":"preferred","text":{"weights":{"title":2}}}]""");
+        Assert.AreEqual("UnsupportedDefinition", (await handler.GetAsync("hotels")).ErrorCode());
+        Assert.AreEqual("UnsupportedDefinition", (await handler.CreateOrUpdateAsync(Hotels())).ErrorCode());
+        Assert.IsEmpty(service.Sent(HttpMethod.Put, "indexes"));
     }
 }

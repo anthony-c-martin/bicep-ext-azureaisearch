@@ -282,7 +282,7 @@ public class CustomWebApiVectorizerParameters
     [TypeProperty("The URI of the Web API.")]
     public string? Uri { get; set; }
 
-    [TypeProperty("Headers sent with each request. Don't put secrets here; they are returned when the index is read.")]
+    [TypeProperty("Headers sent with each request. Prefer managed identity for authentication.", ObjectTypePropertyFlags.WriteOnly)]
     public Dictionary<string, string>? HttpHeaders { get; set; }
 
     [TypeProperty("The HTTP method, e.g. 'POST'.")]

@@ -14,6 +14,9 @@ public class Configuration
     [TypeProperty("The search service endpoint suffix. Defaults to 'search.windows.net'.")]
     public string? EndpointSuffix { get; set; }
 
+    [TypeProperty("Search token audience URL. Defaults to the public, US Government or China audience for the configured service hostname.")]
+    public string? Audience { get; set; }
+
     [TypeProperty("The full search service endpoint, e.g. 'https://my-search.search.windows.net'. Specify either this or 'serviceName'.")]
     public string? Endpoint { get; set; }
 

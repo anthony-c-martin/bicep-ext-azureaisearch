@@ -6,6 +6,17 @@ namespace Bicep.Extension.AzureAISearch.Tests;
 public class ConfigurationTests
 {
     [TestMethod]
+    public void Audience_FollowsServiceCloudUnlessOverridden()
+    {
+        var factory = new SearchClientFactory();
+        var config = new Configuration { ServiceName = "svc", EndpointSuffix = "search.azure.us" };
+        var endpoint = SearchClientFactory.Validate(config);
+        Assert.AreEqual(Azure.Search.Documents.SearchAudience.AzureGovernment, factory.Options(config, endpoint).Audience);
+        config.Audience = "https://search.example.org";
+        Assert.AreEqual(config.Audience, factory.Options(config, endpoint).Audience.ToString());
+    }
+
+    [TestMethod]
     public void Validate_DerivesTheEndpointFromTheServiceName()
     {
         Assert.AreEqual(

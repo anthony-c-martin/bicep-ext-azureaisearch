@@ -34,7 +34,9 @@ public sealed class SkillsetHandler(SearchClientFactory clientFactory)
         => await ClientFactory.CreateIndexerClient(configuration).GetSkillsetAsync(name, cancellationToken);
 
     protected override async Task<SearchIndexerSkillset> PutAsync(Configuration configuration, SearchIndexerSkillset model, CancellationToken cancellationToken)
-        => await ClientFactory.CreateIndexerClient(configuration).CreateOrUpdateSkillsetAsync(model, onlyIfUnchanged: false, cancellationToken);
+        => model.ETag is null
+            ? await ClientFactory.CreateIndexerClient(configuration).CreateSkillsetAsync(model, cancellationToken)
+            : await ClientFactory.CreateIndexerClient(configuration).CreateOrUpdateSkillsetAsync(model, onlyIfUnchanged: true, cancellationToken);
 
     protected override async Task DeleteAsync(Configuration configuration, string name, CancellationToken cancellationToken)
         => await ClientFactory.CreateIndexerClient(configuration).DeleteSkillsetAsync(name, cancellationToken);
@@ -66,15 +68,18 @@ public sealed class SkillsetHandler(SearchClientFactory clientFactory)
             SearchJson.FromODataType(skill, SkillTypes, "skill");
         }
 
-        // Billing through a legacy Cognitive Services key, or the free allowance, can't be
-        // represented, so only the Azure AI services endpoint is reported.
         if (node["cognitiveServices"] is JsonObject cognitiveServices
             && cognitiveServices[SearchJson.ODataType]?.GetValue<string>() is AIServicesByKeyType or AIServicesByIdentityType)
         {
-            node["aiServices"] = new JsonObject { ["subdomainUrl"] = cognitiveServices["subdomainUrl"]?.DeepClone() };
+            cognitiveServices.Remove(SearchJson.ODataType);
+            cognitiveServices.Remove("key");
+            node["aiServices"] = cognitiveServices.DeepClone();
+            node.Remove("cognitiveServices");
         }
-
-        node.Remove("cognitiveServices");
+        else if (node["cognitiveServices"]?[SearchJson.ODataType]?.GetValue<string>() == "#Microsoft.Azure.Search.DefaultCognitiveServices")
+        {
+            node.Remove("cognitiveServices");
+        }
     }
 
     protected override void Redact(Skillset properties)
@@ -82,6 +87,7 @@ public sealed class SkillsetHandler(SearchClientFactory clientFactory)
         foreach (var skill in properties.Skills)
         {
             skill.ApiKey = null;
+            skill.HttpHeaders = null;
         }
 
         properties.AiServices?.Key = null;

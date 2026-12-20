@@ -13,7 +13,9 @@ public sealed class AliasHandler(SearchClientFactory clientFactory)
         => await ClientFactory.CreateIndexClient(configuration).GetAliasAsync(name, cancellationToken);
 
     protected override async Task<Sdk.SearchAlias> PutAsync(Configuration configuration, Sdk.SearchAlias model, CancellationToken cancellationToken)
-        => await ClientFactory.CreateIndexClient(configuration).CreateOrUpdateAliasAsync(model, onlyIfUnchanged: false, cancellationToken);
+        => model.ETag is null
+            ? await ClientFactory.CreateIndexClient(configuration).CreateAliasAsync(model, cancellationToken)
+            : await ClientFactory.CreateIndexClient(configuration).CreateOrUpdateAliasAsync(model, onlyIfUnchanged: true, cancellationToken);
 
     protected override async Task DeleteAsync(Configuration configuration, string name, CancellationToken cancellationToken)
         => await ClientFactory.CreateIndexClient(configuration).DeleteAliasAsync(name, matchConditions: null, cancellationToken);

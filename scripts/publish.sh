@@ -23,7 +23,11 @@ dotnet publish --configuration Release $root -r linux-arm64 "${version_arg[@]}"
 dotnet publish --configuration Release $root -r win-x64 "${version_arg[@]}"
 dotnet publish --configuration Release $root -r win-arm64 "${version_arg[@]}"
 
-# publish to the registry
+publish_args=()
+if [[ "$target" != *:* ]]; then
+  publish_args=(--force)
+fi
+
 "$bicep_cmd" publish-extension \
   --bin-osx-arm64 "$root/src/Bicep.Extension.AzureAISearch/bin/Release/net10.0/osx-arm64/publish/$ext_name" \
   --bin-linux-x64 "$root/src/Bicep.Extension.AzureAISearch/bin/Release/net10.0/linux-x64/publish/$ext_name" \
@@ -31,4 +35,4 @@ dotnet publish --configuration Release $root -r win-arm64 "${version_arg[@]}"
   --bin-win-x64 "$root/src/Bicep.Extension.AzureAISearch/bin/Release/net10.0/win-x64/publish/$ext_name.exe" \
   --bin-win-arm64 "$root/src/Bicep.Extension.AzureAISearch/bin/Release/net10.0/win-arm64/publish/$ext_name.exe" \
   --target "$target" \
-  --force
+  "${publish_args[@]}"

@@ -35,37 +35,58 @@ documentation applies directly. The exceptions are shapes the Bicep type system 
   sit directly on `mappingFunction`.
 - Index fields nest up to three levels deep (`fields` → `fields` → `fields`).
 
-Secrets (`apiKey`, `accessToken`, `connectionString`, skill and vectorizer `apiKey`, `aiServices.key`)
-are secure properties. They are sent to the service but never echoed back into deployment state.
+Use secure parameters for `apiKey`, `accessToken`, `connectionString`, skill and vectorizer `apiKey`,
+and `aiServices.key`. Custom Web API `httpHeaders` are write-only in Bicep and stripped from handler
+responses, but Search can return them to callers who read the definition directly. Prefer managed
+identity and don't put secrets in literal headers or URLs.
 
-Skill types and settings not modelled by this extension fail reads with `UnsupportedDefinition` rather
-than silently dropping data.
+### Replacing definitions
+
+Deployments require read as well as write access. The extension reads each resource before writing.
+It creates missing resources with a create-only request and replaces existing definitions using the
+ETag from that read. If another writer wins the race, review the current definition before retrying
+`ConcurrentModification`. A missing ETag blocks the update.
+
+Updates are **full replacements**, not patches. Include all settings and credentials you want to
+retain. Reads and updates reject unrecognized properties exposed by the SDK with `UnsupportedDefinition`,
+including nonempty custom scoring profiles. This isn't a lossless import of arbitrary REST definitions:
+the SDK may normalize or omit settings. Check the original definition before adopting an existing resource.
 
 ### Updating indexes
 
 The search service can add fields to an index but can't remove them, or change most attributes of an
 existing field (`type`, `key`, `searchable`, `filterable`, `sortable`, `facetable`, `stored`,
 analyzers, `dimensions`, ...). Before updating an index, the extension compares the declaration with the
-existing index and fails with `IncompatibleIndexChange`, listing every incompatible change. It sends
-nothing to the service.
+existing index and reports detected conflicts as `IncompatibleIndexChange` before writing.
+The service still validates omitted defaults and changes not covered by the local checks.
 
 The extension never deletes and recreates an index to apply such a change, because that would also
 delete its documents. Instead, version the index name and point an `Alias` at it, as the
 [`basic`](./samples/basic) sample does:
 
 ```bicep
+param indexVersion string = 'v1'
+param activeIndexVersion string = 'v1'
+
 resource index 'Index' = {
   name: 'hotels-${indexVersion}'
-  fields: [ /* ... */ ]
+  fields: [
+    { name: 'id', type: 'Edm.String', key: true }
+  ]
 }
 
 resource alias 'Alias' = {
   name: 'hotels'
-  indexes: [ index.name ]
+  indexes: [
+    activeIndexVersion == indexVersion ? index.name : 'hotels-${activeIndexVersion}'
+  ]
 }
 ```
 
-Bump `indexVersion`, redeploy, reindex, then delete the old index once nothing reads from it.
+1. Set `indexVersion` to `v2`, keeping `activeIndexVersion` at the currently serving version (`v1`).
+2. Deploy, load documents into `hotels-v2` directly and verify the results. The sample does not copy documents.
+3. Set `activeIndexVersion` to `v2` and redeploy to promote it. Keep the old index for rollback
+   until nothing needs it. Deleting an index deletes its documents.
 
 ## Authentication
 
@@ -91,7 +112,10 @@ To use an explicit credential, set exactly one of:
 | `accessToken` | A Microsoft Entra access token for `https://search.azure.com`. |
 
 Set `endpoint` instead of `serviceName` to target a custom endpoint, or `endpointSuffix` (default
-`search.windows.net`) for a sovereign cloud.
+`search.windows.net`) for a sovereign cloud. The SDK token audience follows `search.azure.us`
+and `search.azure.cn` automatically; other hosts default to public Azure. Set `audience` to the
+Search audience URL for a custom hostname. Configure your credential's authority or Azure CLI cloud
+separately. Explicit access tokens must already target the correct audience.
 
 The search service reaches data sources and Azure OpenAI with its own identity: connection strings of
 the form `ResourceId=<resource id>;` and skills or vectorizers without an `apiKey` authenticate as the
@@ -127,7 +151,9 @@ local build, publish it and swap the reference for a relative path:
   semantic ranking, and an alias over it.
 - [`rag-pipeline`](./samples/rag-pipeline) creates a blob data source, a vector index with an Azure
   OpenAI vectorizer, a skillset that chunks and embeds documents into it with index projections, and a
-  scheduled indexer. All connections use the search service's managed identity.
+  scheduled indexer. All connections use the search service's managed identity. Set `embeddingDeployment`
+  to the deployment name and `embeddingModel` to its underlying model; match `embeddingDimensions`
+  to the model output. Enable native blob soft delete on the source account before indexing.
 
 Deploy a sample parameter file:
 
@@ -151,8 +177,9 @@ not publish anything. To release, run the **Release** workflow from the Actions 
 The workflow validates the version, builds and tests, publishes
 `br:ghcr.io/anthony-c-martin/bicep-ext-azureaisearch:<version>`, and then pushes a `v`-prefixed git
 tag (`v0.2.0`) and GitHub Release. The OCI artifact is tagged with the bare version, while the git tag
-carries the `v` prefix. The workflow refuses to run if the tag already exists, so published versions
-are never replaced; releases must be cut from `main`.
+carries the `v` prefix. Releases must be cut from `main`. The workflow checks the Git tag,
+and both publish scripts omit `--force` for registry targets. If publishing succeeded but tagging
+failed, verify the existing artifact and finish tagging the original commit rather than overwriting it.
 
 The version supplied to the workflow is stamped into the binary via `-p:Version=`, and is what the
 extension reports to Bicep. Local builds use the placeholder `0.0.1-dev` version from

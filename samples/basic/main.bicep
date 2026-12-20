@@ -3,8 +3,11 @@ targetScope = 'local'
 @description('Name of the Azure AI Search service to manage.')
 param searchServiceName string
 
-@description('Version suffix for the index. Bump it to roll out an incompatible schema change behind the alias.')
+@description('Version of the index to create or update.')
 param indexVersion string = 'v1'
+
+@description('Version to serve. Keep this on the current index until the new index is populated and verified.')
+param activeIndexVersion string = 'v1'
 
 extension azureaisearch with {
   serviceName: searchServiceName
@@ -108,7 +111,7 @@ resource index 'Index' = {
 resource alias 'Alias' = {
   name: 'hotels'
   indexes: [
-    index.name
+    activeIndexVersion == indexVersion ? index.name : 'hotels-${activeIndexVersion}'
   ]
 }
 
